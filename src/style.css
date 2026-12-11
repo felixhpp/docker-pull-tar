@@ -595,7 +595,7 @@ tbody tr.selected {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 280px;
+  max-height: 180px;
   overflow: auto;
 }
 
