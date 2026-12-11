@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
   DownloadRequest,
+  ImageInspectRequest,
   LocalFile,
   ProgressPayload,
   SearchResponse,
@@ -54,6 +55,11 @@ export const api = {
       proxyPass: options.proxyPass,
       verifySsl: options.verifySsl,
     }),
+
+  listImageTags: (request: ImageInspectRequest) =>
+    invoke<string[]>("list_image_tags", { request }),
+  listTagArchitectures: (request: ImageInspectRequest, tag: string) =>
+    invoke<string[]>("list_tag_architectures", { request, tag }),
 
   defaultOutputDir: () => invoke<string>("get_default_output_dir"),
   listLocalFiles: (dir: string) => invoke<LocalFile[]>("list_local_files", { dir }),

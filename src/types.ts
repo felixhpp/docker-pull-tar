@@ -71,3 +71,16 @@ export interface DownloadRequest {
   verifySsl: boolean;
   outputDir: string;
 }
+
+export interface ImageInspectRequest {
+  image: string;
+  source: string;
+  registry: string | null;
+  username: string | null;
+  password: string | null;
+  proxyMode: string;
+  proxyHost: string | null;
+  proxyUser: string | null;
+  proxyPass: string | null;
+  verifySsl: boolean;
+}
