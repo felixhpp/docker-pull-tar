@@ -100,3 +100,33 @@ sudo xattr -rd com.apple.quarantine /Applications/DockerPull.app
 ```
 
 回车后输入你的 Mac 登录密码（输入时屏幕不显示），再回车即可。之后再去双击打开 DockerPull 应该就正常了。
+
+#### 若执行后报错 `xattr: [Errno 1] Operation not permitted`
+
+即使使用 `sudo`，终端若没有「完全磁盘访问权限」，系统仍会阻止修改应用的扩展属性。按下面任一方式处理：
+
+**方式一：给终端授权后重试（最直接的修复）**
+
+1. 打开「系统设置」→「隐私与安全性」→「完全磁盘访问权限」。
+2. 点 `+`，把「终端」（Terminal，或你用的 iTerm）加进去并打开开关。
+3. 完全退出终端再重新打开，然后重新执行：
+
+```bash
+sudo xattr -rd com.apple.quarantine /Applications/DockerPull.app
+```
+
+可用 `xattr -l /Applications/DockerPull.app` 验证，`com.apple.quarantine` 消失就说明成功了。
+
+**方式二：不用终端，走系统设置放行**
+
+首次双击被拦截后，打开「系统设置」→「隐私与安全性」，在「安全性」区域找到 DockerPull 被阻止的记录，点「仍要打开」/「打开无论如何」。
+
+**方式三：去掉递归参数再试**
+
+隔离属性通常只加在 `.app` 根目录，内层文件本来就没有，去掉 `-r` 可以避免触碰被保护的内部文件：
+
+```bash
+sudo xattr -d com.apple.quarantine /Applications/DockerPull.app
+```
+
+建议先试方式一，成功后双击打开即可。
