@@ -102,4 +102,5 @@ pub struct SourcePreset {
     pub id: String,
     pub label: String,
     pub registry: String,
+    pub namespace: Option<String>,
 }

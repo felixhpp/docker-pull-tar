@@ -93,6 +93,10 @@ fn parse_reference(
     } else {
         format!("library/{repository}")
     };
+    let repository = match search::namespace_for(source) {
+        Some(namespace) => format!("{namespace}/{repository}"),
+        None => repository,
+    };
     Ok((registry, repository, final_tag))
 }
 
@@ -447,5 +451,23 @@ mod tests {
         assert_eq!(registry, "harbor.test");
         assert_eq!(repository, "library/app");
         assert_eq!(tag, "1.2");
+    }
+
+    #[test]
+    fn parse_reference_huawei_source_adds_swr_namespace() {
+        let (registry, repository, tag) =
+            parse_reference("nginx", "", "huawei", None).unwrap();
+        assert_eq!(registry, "swr.cn-north-4.myhuaweicloud.com");
+        assert_eq!(repository, "ddn-k8s/docker.io/library/nginx");
+        assert_eq!(tag, "latest");
+    }
+
+    #[test]
+    fn parse_reference_huawei_source_keeps_explicit_namespace() {
+        let (registry, repository, tag) =
+            parse_reference("team/app", "v1", "huawei", None).unwrap();
+        assert_eq!(registry, "swr.cn-north-4.myhuaweicloud.com");
+        assert_eq!(repository, "ddn-k8s/docker.io/team/app");
+        assert_eq!(tag, "v1");
     }
 }

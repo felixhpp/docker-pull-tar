@@ -14,7 +14,8 @@ Vite + Tauri 2 + Rust + Vue 3 + TypeScript
 
 ## 功能
 
-- 镜像搜索、分页、Tag / 架构选择，支持 Docker Hub 官方源、1ms 加速源、CNB 镜像源与自定义仓库。
+- 镜像搜索、分页、Tag / 架构选择，支持 Docker Hub 官方源、1ms 加速源、CNB 镜像源、华为云 SWR 源与自定义仓库。
+  - 华为云 SWR 使用 `swr.cn-north-4.myhuaweicloud.com` 的 `ddn-k8s/docker.io` 代理命名空间，匿名 Bearer 拉取，选源后自动给仓库名加前缀。
 - 下载目录默认取系统 Downloads（macOS / Windows / Linux 自动适配），可在界面直接输入或用「浏览」按钮更改。
 - Bearer / Basic 认证，支持仓库账号密码、代理（不使用 / 系统 / 自定义）、SSL 校验开关。
 - 层并发下载（8 路），基于本地文件大小的 `Range` 断点续传，失败指数退避重试，SHA256 校验。
@@ -79,3 +80,23 @@ cargo test --test pull_image -- --ignored --nocapture   # 需要外网
 - 端到端：从 1ms 源拉取 `alpine:3.20/amd64` 并生成 tar，经 `docker load -i` 成功加载为 `alpine:3.20`。
 - `npm run build`：Vue 类型检查与 Vite 构建通过。
 - `npm run tauri build`：macOS `.app`（5.48 MiB）与 `.dmg`（2.21 MiB）构建成功。
+
+## 相关说明
+
+### macOS 提示「DockerPull 已损坏，无法打开，你应该将它移到废纸篓」
+
+从网络下载的 macOS 应用首次打开时可能被系统的 Gatekeeper 拦截，弹出上述提示。如果弹窗中找不到「仍要打开」按钮，或者点击后无效，可以用命令移除它的隔离标记。
+
+打开「终端」（Terminal），输入以下命令（注意 `quarantine` 后面有一个空格），然后将 DockerPull 从「应用程序」文件夹拖入终端窗口，按下回车：
+
+```bash
+sudo xattr -rd com.apple.quarantine 
+```
+
+拖入后，命令看起来会像这样：
+
+```bash
+sudo xattr -rd com.apple.quarantine /Applications/DockerPull.app
+```
+
+回车后输入你的 Mac 登录密码（输入时屏幕不显示），再回车即可。之后再去双击打开 DockerPull 应该就正常了。

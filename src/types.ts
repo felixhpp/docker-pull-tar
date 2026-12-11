@@ -17,6 +17,7 @@ export interface SourcePreset {
   id: string;
   label: string;
   registry: string;
+  namespace?: string | null;
 }
 
 export type LayerStatus = "pending" | "downloading" | "verifying" | "done" | "error";

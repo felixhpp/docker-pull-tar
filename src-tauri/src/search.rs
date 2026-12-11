@@ -11,23 +11,40 @@ pub fn source_presets() -> Vec<SourcePreset> {
             id: "official".into(),
             label: "Docker Hub 官方".into(),
             registry: "registry-1.docker.io".into(),
+            namespace: None,
         },
         SourcePreset {
             id: "1ms".into(),
             label: "1ms 加速源".into(),
             registry: "docker.1ms.run".into(),
+            namespace: None,
         },
         SourcePreset {
             id: "cnb".into(),
             label: "CNB 镜像源".into(),
             registry: "docker.cnb.cool".into(),
+            namespace: None,
+        },
+        SourcePreset {
+            id: "huawei".into(),
+            label: "华为云 SWR".into(),
+            registry: "swr.cn-north-4.myhuaweicloud.com".into(),
+            namespace: Some("ddn-k8s/docker.io".into()),
         },
         SourcePreset {
             id: "custom".into(),
             label: "自定义仓库".into(),
             registry: String::new(),
+            namespace: None,
         },
     ]
+}
+
+pub fn namespace_for(source: &str) -> Option<String> {
+    source_presets()
+        .into_iter()
+        .find(|preset| preset.id == source)
+        .and_then(|preset| preset.namespace)
 }
 
 pub fn registry_for(source: &str, custom: Option<&str>) -> AppResult<String> {
