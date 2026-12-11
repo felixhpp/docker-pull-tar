@@ -73,6 +73,29 @@ export interface DownloadRequest {
   outputDir: string;
 }
 
+export interface MirrorPackage {
+  id: string;
+  name: string;
+  image: string;
+  source: string;
+  registry: string | null;
+  username: string | null;
+  password: string | null;
+  tag: string;
+  arch: string;
+}
+
+export interface PackageGroup {
+  id: string;
+  name: string;
+  items: MirrorPackage[];
+}
+
+export interface MirrorPackageConfig {
+  version: number;
+  groups: PackageGroup[];
+}
+
 export interface ImageInspectRequest {
   image: string;
   source: string;

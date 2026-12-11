@@ -1,6 +1,8 @@
+use crate::config::{self, CONFIG_FILE_NAME};
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    DownloadRequest, ImageInspectRequest, LocalFile, SearchResponse, SourcePreset,
+    DownloadRequest, ImageInspectRequest, LocalFile, MirrorPackageConfig, SearchResponse,
+    SourcePreset,
 };
 use crate::packager::{self, LayerMeta};
 use crate::progress::DownloadContext;
@@ -455,6 +457,42 @@ pub async fn start_download(
 #[tauri::command]
 pub fn cancel_download(state: State<'_, AppState>, task_id: String) {
     state.cancel(&task_id);
+}
+
+fn packages_config_path(app: &AppHandle) -> AppResult<PathBuf> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| AppError::Message(e.to_string()))?;
+    Ok(dir.join(CONFIG_FILE_NAME))
+}
+
+#[tauri::command]
+pub fn load_packages_config(app: AppHandle) -> AppResult<MirrorPackageConfig> {
+    config::load_config(&packages_config_path(&app)?)
+}
+
+#[tauri::command]
+pub fn save_packages_config(app: AppHandle, config: MirrorPackageConfig) -> AppResult<()> {
+    config::write_config_atomic(&packages_config_path(&app)?, &config)
+}
+
+#[tauri::command]
+pub fn export_packages_config(app: AppHandle, path: String) -> AppResult<()> {
+    config::export_config_to(&packages_config_path(&app)?, &PathBuf::from(path))
+}
+
+#[tauri::command]
+pub fn validate_import_packages_config(path: String) -> AppResult<MirrorPackageConfig> {
+    config::validate_import_file(&PathBuf::from(path))
+}
+
+#[tauri::command]
+pub fn import_packages_config(app: AppHandle, path: String) -> AppResult<MirrorPackageConfig> {
+    let parsed = config::validate_import_file(&PathBuf::from(&path))?;
+    let target = packages_config_path(&app)?;
+    config::write_config_atomic(&target, &parsed)?;
+    Ok(parsed)
 }
 
 #[cfg(test)]

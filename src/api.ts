@@ -4,6 +4,7 @@ import type {
   DownloadRequest,
   ImageInspectRequest,
   LocalFile,
+  MirrorPackageConfig,
   ProgressPayload,
   SearchResponse,
   SourcePreset,
@@ -69,4 +70,13 @@ export const api = {
   startDownload: (request: DownloadRequest) =>
     invoke<string>("start_download", { request }),
   cancelDownload: (taskId: string) => invoke<void>("cancel_download", { taskId }),
+
+  loadPackagesConfig: () => invoke<MirrorPackageConfig>("load_packages_config"),
+  savePackagesConfig: (config: MirrorPackageConfig) =>
+    invoke<void>("save_packages_config", { config }),
+  exportPackagesConfig: (path: string) => invoke<void>("export_packages_config", { path }),
+  validateImportPackagesConfig: (path: string) =>
+    invoke<MirrorPackageConfig>("validate_import_packages_config", { path }),
+  importPackagesConfig: (path: string) =>
+    invoke<MirrorPackageConfig>("import_packages_config", { path }),
 };

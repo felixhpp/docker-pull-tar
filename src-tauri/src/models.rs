@@ -104,3 +104,32 @@ pub struct SourcePreset {
     pub registry: String,
     pub namespace: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorPackage {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub source: String,
+    pub registry: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub tag: String,
+    pub arch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageGroup {
+    pub id: String,
+    pub name: String,
+    pub items: Vec<MirrorPackage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorPackageConfig {
+    pub version: u32,
+    pub groups: Vec<PackageGroup>,
+}

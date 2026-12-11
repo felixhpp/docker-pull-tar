@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod config;
 pub mod error;
 pub mod models;
 pub mod packager;
@@ -26,6 +27,11 @@ pub fn run() {
             commands::reveal_path,
             commands::start_download,
             commands::cancel_download,
+            commands::load_packages_config,
+            commands::save_packages_config,
+            commands::export_packages_config,
+            commands::import_packages_config,
+            commands::validate_import_packages_config,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

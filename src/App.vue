@@ -26,6 +26,9 @@ import SearchPanel from "./components/SearchPanel.vue";
 import DownloadPanel from "./components/DownloadPanel.vue";
 import ProgressPanel from "./components/ProgressPanel.vue";
 import LocalFiles from "./components/LocalFiles.vue";
+import PackageManager from "./components/PackageManager.vue";
+import DownloadConfirmDialog from "./components/DownloadConfirmDialog.vue";
+import { buildPackageDownloadRequest, type MirrorPackage } from "./packageDownload";
 
 const sources = ref<SourcePreset[]>([]);
 const keyword = ref("");
@@ -65,6 +68,10 @@ const startError = ref("");
 const RELEASES_URL = "https://github.com/felixhpp/docker-pull-tar/releases";
 const appVersion = ref("");
 const update = ref<UpdateInfo | null>(null);
+
+const activeTab = ref<"download" | "packages">("download");
+const confirmItem = ref<MirrorPackage | null>(null);
+const packageNotice = ref("");
 
 const themeMode = ref<ThemeMode>(getStoredTheme());
 const themeOptions: { value: ThemeMode; label: string; icon: string }[] = [
@@ -274,6 +281,35 @@ async function cancelDownload() {
   }
 }
 
+async function confirmPackageDownload(payload: { tag: string; arch: string; outputDir: string }) {
+  if (downloading.value) return;
+  const item = confirmItem.value;
+  if (!item) return;
+  const result = buildPackageDownloadRequest(item, payload, proxyArgs.value);
+  if (!result.ok) {
+    packageNotice.value = result.error;
+    confirmItem.value = null;
+    return;
+  }
+  packageNotice.value = "";
+  if (payload.outputDir !== outputDir.value) {
+    outputDir.value = payload.outputDir;
+  }
+  confirmItem.value = null;
+  activeTab.value = "download";
+  startError.value = "";
+  try {
+    taskId.value = await api.startDownload(result.request);
+    progress.value = null;
+  } catch (error) {
+    startError.value = String(error);
+  }
+}
+
+function showPackageNotice(message: string) {
+  packageNotice.value = message;
+}
+
 async function refreshUpdate(force = false) {
   if (!appVersion.value) return;
   try {
@@ -368,7 +404,28 @@ async function reveal(path: string) {
       </div>
     </header>
 
-    <main class="workspace">
+    <nav class="tabbar" role="tablist" aria-label="主功能切换">
+      <button
+        class="tab-button"
+        :class="{ active: activeTab === 'download' }"
+        role="tab"
+        :aria-selected="activeTab === 'download'"
+        @click="activeTab = 'download'"
+      >
+        镜像下载
+      </button>
+      <button
+        class="tab-button"
+        :class="{ active: activeTab === 'packages' }"
+        role="tab"
+        :aria-selected="activeTab === 'packages'"
+        @click="activeTab = 'packages'"
+      >
+        我的镜像包
+      </button>
+    </nav>
+
+    <main v-show="activeTab === 'download'" class="workspace">
       <div class="column">
         <SearchPanel
           :sources="sources"
@@ -434,5 +491,22 @@ async function reveal(path: string) {
         />
       </div>
     </main>
+
+    <main v-show="activeTab === 'packages'" class="workspace packages-workspace">
+      <PackageManager
+        :sources="sources"
+        :downloading="downloading"
+        @download="confirmItem = $event"
+        @notify="showPackageNotice"
+      />
+      <div v-if="packageNotice" class="notice" style="margin-top: 10px">{{ packageNotice }}</div>
+    </main>
+
+    <DownloadConfirmDialog
+      :item="confirmItem"
+      :output-dir="outputDir"
+      @confirm="confirmPackageDownload"
+      @cancel="confirmItem = null"
+    />
   </div>
 </template>
