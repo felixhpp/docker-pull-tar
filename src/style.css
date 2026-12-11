@@ -262,6 +262,7 @@ button:disabled {
   border-radius: var(--radius);
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   min-height: 0;
   animation: rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
