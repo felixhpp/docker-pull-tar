@@ -1,5 +1,7 @@
 use crate::error::{AppError, AppResult};
-use crate::models::{DownloadRequest, LocalFile, SearchResponse, SourcePreset};
+use crate::models::{
+    DownloadRequest, ImageInspectRequest, LocalFile, SearchResponse, SourcePreset,
+};
 use crate::packager::{self, LayerMeta};
 use crate::progress::DownloadContext;
 use crate::registry::{self, RegistryClient};
@@ -92,6 +94,55 @@ fn parse_reference(
         format!("library/{repository}")
     };
     Ok((registry, repository, final_tag))
+}
+
+async fn build_inspect_remote(request: &ImageInspectRequest) -> AppResult<RegistryClient> {
+    let (registry, repository, _) = parse_reference(
+        &request.image,
+        "",
+        &request.source,
+        request.registry.as_deref(),
+    )?;
+    let client = registry::build_client(
+        &request.proxy_mode,
+        request.proxy_host.as_deref(),
+        request.proxy_user.as_deref(),
+        request.proxy_pass.as_deref(),
+        request.verify_ssl,
+    )?;
+    RegistryClient::new(
+        client,
+        &registry,
+        &repository,
+        request.username.as_deref(),
+        request.password.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_image_tags(request: ImageInspectRequest) -> AppResult<Vec<String>> {
+    let remote = build_inspect_remote(&request).await?;
+    let tags = remote.list_tags().await?;
+    if tags.is_empty() {
+        return Err(AppError::Message("该镜像没有可用 Tag".into()));
+    }
+    Ok(tags)
+}
+
+#[tauri::command]
+pub async fn list_tag_architectures(
+    request: ImageInspectRequest,
+    tag: String,
+) -> AppResult<Vec<String>> {
+    let tag = tag.trim();
+    let tag = if tag.is_empty() { "latest" } else { tag };
+    let remote = build_inspect_remote(&request).await?;
+    let arches = remote.tag_architectures(tag).await?;
+    if arches.is_empty() {
+        return Err(AppError::Message(format!("Tag {tag} 没有可用的 linux 架构")));
+    }
+    Ok(arches)
 }
 
 pub async fn pull_image(ctx: &DownloadContext, request: &DownloadRequest) -> AppResult<String> {

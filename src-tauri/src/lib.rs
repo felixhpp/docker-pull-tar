@@ -18,6 +18,8 @@ pub fn run() {
             commands::source_presets,
             commands::search_images,
             commands::get_tags,
+            commands::list_image_tags,
+            commands::list_tag_architectures,
             commands::get_default_output_dir,
             commands::list_local_files,
             commands::delete_local_file,

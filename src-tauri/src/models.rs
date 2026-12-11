@@ -35,6 +35,21 @@ pub struct DownloadRequest {
     pub output_dir: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageInspectRequest {
+    pub image: String,
+    pub source: String,
+    pub registry: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub proxy_mode: String,
+    pub proxy_host: Option<String>,
+    pub proxy_user: Option<String>,
+    pub proxy_pass: Option<String>,
+    pub verify_ssl: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum LayerStatus {
     #[serde(rename = "pending")]
