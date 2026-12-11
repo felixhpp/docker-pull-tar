@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { getVersion } from "@tauri-apps/api/app";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, listenProgress } from "./api";
+import { checkForUpdate, type UpdateInfo } from "./update";
 import {
   applyTheme,
   getStoredTheme,
@@ -58,6 +61,10 @@ const localFiles = ref<LocalFile[]>([]);
 const progress = ref<ProgressPayload | null>(null);
 const taskId = ref<string | null>(null);
 const startError = ref("");
+
+const RELEASES_URL = "https://github.com/felixhpp/docker-pull-tar/releases";
+const appVersion = ref("");
+const update = ref<UpdateInfo | null>(null);
 
 const themeMode = ref<ThemeMode>(getStoredTheme());
 const themeOptions: { value: ThemeMode; label: string; icon: string }[] = [
@@ -121,6 +128,12 @@ onMounted(async () => {
     await refreshFiles();
   } catch (error) {
     startError.value = `初始化失败: ${String(error)}`;
+  }
+  try {
+    appVersion.value = await getVersion();
+    void refreshUpdate();
+  } catch {
+    // 读取版本失败时保留空版本号，不影响主流程
   }
 });
 
@@ -260,6 +273,20 @@ async function cancelDownload() {
   }
 }
 
+async function refreshUpdate(force = false) {
+  if (!appVersion.value) return;
+  try {
+    update.value = await checkForUpdate(appVersion.value, { force });
+  } catch {
+    // 检查失败静默处理，保留上次已知状态
+  }
+}
+
+async function openReleasePage() {
+  await refreshUpdate(true);
+  await openUrl(update.value?.url ?? RELEASES_URL);
+}
+
 function changeTheme(mode: ThemeMode) {
   themeMode.value = mode;
   setTheme(mode);
@@ -326,7 +353,16 @@ async function reveal(path: string) {
             </svg>
           </button>
         </div>
-        <span class="version">v1.0.0</span>
+        <button
+          class="version-button"
+          :class="{ 'has-update': update?.available }"
+          type="button"
+          :title="update?.available ? `发现新版本 v${update.version}，点击查看` : '查看版本发布记录'"
+          @click="openReleasePage"
+        >
+          v{{ appVersion || "--" }}
+          <span v-if="update?.available" class="version-update">→ v{{ update.version }}</span>
+        </button>
         <button class="btn btn-ghost btn-sm" @click="pickOutputDir">输出目录</button>
       </div>
     </header>

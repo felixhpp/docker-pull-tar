@@ -176,10 +176,32 @@ button:disabled {
   gap: 14px;
 }
 
-.version {
+.version-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 5px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--faint);
   font-family: var(--font-mono);
   font-size: 10px;
-  color: var(--faint);
+  cursor: pointer;
+}
+
+.version-button:hover {
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.version-button.has-update,
+.version-update {
+  color: var(--accent);
+}
+
+.version-button.has-update {
+  border-color: var(--accent-deep);
 }
 
 .theme-switch {
