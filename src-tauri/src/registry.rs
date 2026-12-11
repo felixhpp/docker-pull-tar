@@ -1,12 +1,14 @@
 use crate::error::{AppError, AppResult};
 use crate::progress::DownloadContext;
+use base64::Engine;
 use futures::StreamExt;
 use reqwest::header::{self, HeaderMap, HeaderValue};
-use reqwest::{Client, Proxy, StatusCode};
+use reqwest::{Client, Proxy, Response, StatusCode};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::RwLock;
 use std::time::Duration;
 
 const MANIFEST_ACCEPT: &str = "application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json";
@@ -52,22 +54,32 @@ pub fn build_client(
 }
 
 fn parse_www_authenticate(value: &str) -> Option<(String, String)> {
-    let mut scheme = value.split_whitespace();
-    let kind = scheme.next()?.to_ascii_lowercase();
-    if kind != "bearer" {
-        return None;
-    }
     let mut realm = String::new();
     let mut service = String::new();
+    let mut in_bearer = false;
+
     for part in value.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let lower = part.to_ascii_lowercase();
+        if lower.starts_with("bearer ") || lower == "bearer" {
+            in_bearer = true;
+        } else if !part.contains('=') {
+            in_bearer = false;
+        }
+        if !in_bearer {
+            continue;
+        }
         if let Some((key, val)) = part.split_once('=') {
-            let val = val.trim().trim_matches('"');
             let key = key
                 .trim()
                 .split_whitespace()
                 .last()
                 .unwrap_or("")
                 .to_ascii_lowercase();
+            let val = val.trim().trim_matches('"');
             match key.as_str() {
                 "realm" => realm = val.to_string(),
                 "service" => service = val.to_string(),
@@ -75,6 +87,7 @@ fn parse_www_authenticate(value: &str) -> Option<(String, String)> {
             }
         }
     }
+
     if realm.is_empty() {
         None
     } else {
@@ -82,33 +95,179 @@ fn parse_www_authenticate(value: &str) -> Option<(String, String)> {
     }
 }
 
+pub fn linux_architectures_from_manifest(manifest: &serde_json::Value) -> Vec<String> {
+    let mut arches = Vec::new();
+    if let Some(manifests) = manifest.get("manifests").and_then(|v| v.as_array()) {
+        for entry in manifests {
+            let platform = match entry.get("platform") {
+                Some(value) => value,
+                None => continue,
+            };
+            let os = platform
+                .get("os")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if os != "linux" {
+                continue;
+            }
+            let arch = platform
+                .get("architecture")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if arch.is_empty() {
+                continue;
+            }
+            let value = arch.to_string();
+            if !arches.contains(&value) {
+                arches.push(value);
+            }
+        }
+        return arches;
+    }
+
+    let os = manifest.get("os").and_then(|v| v.as_str()).unwrap_or("linux");
+    let arch = manifest
+        .get("architecture")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if os == "linux" && !arch.is_empty() && !arches.contains(&arch.to_string()) {
+        arches.push(arch.to_string());
+    }
+    arches
+}
+
+pub fn tags_from_body(body: &serde_json::Value) -> Vec<String> {
+    let mut tags = Vec::new();
+    if let Some(values) = body.get("tags").and_then(|v| v.as_array()) {
+        for value in values {
+            if let Some(tag) = value.as_str() {
+                if !tag.is_empty() && !tags.contains(&tag.to_string()) {
+                    tags.push(tag.to_string());
+                }
+            }
+        }
+    }
+    tags
+}
+
+pub fn architecture_from_config(config: &serde_json::Value) -> Option<String> {
+    let os = config.get("os").and_then(|v| v.as_str()).unwrap_or("linux");
+    if os != "linux" {
+        return None;
+    }
+    let arch = config.get("architecture").and_then(|v| v.as_str())?;
+    if arch.is_empty() {
+        return None;
+    }
+    Some(arch.to_string())
+}
+
 pub struct RegistryClient {
     client: Client,
     registry: String,
     repository: String,
-    auth_header: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+    auth_header: RwLock<Option<String>>,
 }
 
 impl RegistryClient {
-    pub async fn new(client: Client, registry: &str, repository: &str, username: Option<&str>, password: Option<&str>) -> AppResult<Self> {
-        let mut me = Self {
+    pub async fn new(
+        client: Client,
+        registry: &str,
+        repository: &str,
+        username: Option<&str>,
+        password: Option<&str>,
+    ) -> AppResult<Self> {
+        let me = Self {
             client,
             registry: registry.to_string(),
             repository: repository.to_string(),
-            auth_header: None,
+            username: username.map(str::to_string),
+            password: password.map(str::to_string),
+            auth_header: RwLock::new(None),
         };
-        me.authenticate(username, password).await?;
+        me.authenticate().await?;
         Ok(me)
     }
 
-    async fn authenticate(&mut self, username: Option<&str>, password: Option<&str>) -> AppResult<()> {
+    fn basic_auth_value(&self) -> Option<String> {
+        let user = self.username.as_deref().unwrap_or("");
+        if user.is_empty() {
+            return None;
+        }
+        let pass = self.password.as_deref().unwrap_or("");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+        Some(format!("Basic {encoded}"))
+    }
+
+    fn set_auth_header(&self, value: String) {
+        *self.auth_header.write().unwrap_or_else(|e| e.into_inner()) = Some(value);
+    }
+
+    fn auth_header(&self) -> Option<String> {
+        self.auth_header
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    async fn request_bearer_token(&self, realm: &str, service: &str) -> AppResult<()> {
+        let scope = format!("repository:{}:pull", self.repository);
+        let mut request = self
+            .client
+            .get(realm)
+            .query(&[("service", service.to_string()), ("scope", scope)]);
+        if let Some(basic) = self.basic_auth_value() {
+            request = request.header(header::AUTHORIZATION, basic.as_str());
+        }
+        for attempt in 0..3u32 {
+            match request.try_clone().unwrap().send().await {
+                Ok(response) => {
+                    let response = response.error_for_status()?;
+                    let body: serde_json::Value = response.json().await?;
+                    if let Some(token) = body
+                        .get("token")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| body.get("access_token").and_then(|v| v.as_str()))
+                    {
+                        self.set_auth_header(format!("Bearer {token}"));
+                        return Ok(());
+                    }
+                    return Err(AppError::Message("认证响应缺少 token".into()));
+                }
+                Err(e) => {
+                    if attempt == 2 {
+                        return Err(e.into());
+                    }
+                    tokio::time::sleep(Duration::from_secs(2_u64.pow(attempt))).await;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn authenticate(&self) -> AppResult<()> {
         let ping = format!("https://{}/v2/", self.registry);
-        let resp = self.client.get(&ping).send().await?;
-        if resp.status() != StatusCode::UNAUTHORIZED {
+        let mut request = self.client.get(&ping);
+        if let Some(basic) = self.basic_auth_value() {
+            request = request.header(header::AUTHORIZATION, basic.as_str());
+        }
+        let response = request.send().await?;
+        if response.status().is_success() {
+            if let Some(basic) = self.basic_auth_value() {
+                self.set_auth_header(basic);
+            }
             return Ok(());
         }
+        if response.status() != StatusCode::UNAUTHORIZED {
+            return Err(AppError::Message(format!(
+                "镜像仓库 /v2/ 探测失败: {}",
+                response.status()
+            )));
+        }
 
-        let challenge = resp
+        let challenge = response
             .headers()
             .get(header::WWW_AUTHENTICATE)
             .and_then(|v| v.to_str().ok())
@@ -116,53 +275,44 @@ impl RegistryClient {
             .to_string();
 
         if let Some((realm, service)) = parse_www_authenticate(&challenge) {
-            let scope = format!("repository:{}:pull", self.repository);
-            let mut request = self.client.get(&realm).query(&[("service", service), ("scope", scope)]);
-            if let (Some(u), Some(p)) = (username, password) {
-                if !u.is_empty() {
-                    request = request.basic_auth(u, Some(p));
-                }
-            }
-            for attempt in 0..3u32 {
-                match request.try_clone().unwrap().send().await {
-                    Ok(response) => {
-                        let response = response.error_for_status()?;
-                        let body: serde_json::Value = response.json().await?;
-                        if let Some(token) = body
-                            .get("token")
-                            .and_then(|v| v.as_str())
-                            .or_else(|| body.get("access_token").and_then(|v| v.as_str()))
-                        {
-                            self.auth_header = Some(format!("Bearer {token}"));
-                            return Ok(());
-                        }
-                        return Err(AppError::Message("认证响应缺少 token".into()));
-                    }
-                    Err(e) => {
-                        if attempt == 2 {
-                            return Err(e.into());
-                        }
-                        tokio::time::sleep(Duration::from_secs(2_u64.pow(attempt))).await;
-                    }
-                }
-            }
-        } else if let (Some(u), Some(p)) = (username, password) {
-            if !u.is_empty() {
-                use base64::Engine;
-                let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"));
-                self.auth_header = Some(format!("Basic {encoded}"));
-                return Ok(());
-            }
+            self.request_bearer_token(&realm, &service).await?;
+            return Ok(());
+        }
+        if let Some(basic) = self.basic_auth_value() {
+            self.set_auth_header(basic);
+            return Ok(());
         }
 
-        Err(AppError::Message(format!("不支持的认证方式: {challenge}")))
+        Err(AppError::Message(format!(
+            "私有仓库需要认证，请填写仓库用户名和密码/访问令牌（CNB 用户名为 cnb）；认证挑战: {challenge}"
+        )))
+    }
+
+    async fn refresh_auth(&self, response: &Response) -> AppResult<()> {
+        let challenge = response
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        if let Some((realm, service)) = parse_www_authenticate(&challenge) {
+            self.request_bearer_token(&realm, &service).await?;
+            return Ok(());
+        }
+        if let Some(basic) = self.basic_auth_value() {
+            self.set_auth_header(basic);
+            return Ok(());
+        }
+        Err(AppError::Message(
+            "私有仓库需要认证，请在下载配置中填写仓库用户名和密码/访问令牌".into(),
+        ))
     }
 
     fn headers(&self) -> AppResult<HeaderMap> {
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT, HeaderValue::from_static(MANIFEST_ACCEPT));
-        if let Some(value) = &self.auth_header {
-            headers.insert(header::AUTHORIZATION, HeaderValue::from_str(value)?);
+        if let Some(value) = self.auth_header() {
+            headers.insert(header::AUTHORIZATION, HeaderValue::from_str(&value)?);
         }
         Ok(headers)
     }
@@ -172,14 +322,86 @@ impl RegistryClient {
             "https://{}/v2/{}/manifests/{}",
             self.registry, self.repository, reference
         );
-        let response = self
+        let mut response = self
             .client
             .get(&url)
             .headers(self.headers()?)
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_auth(&response).await?;
+            response = self
+                .client
+                .get(&url)
+                .headers(self.headers()?)
+                .send()
+                .await?;
+        }
+        let response = response.error_for_status()?;
         Ok(response.json().await?)
+    }
+
+    pub async fn list_tags(&self) -> AppResult<Vec<String>> {
+        let url = format!("https://{}/v2/{}/tags/list", self.registry, self.repository);
+        let mut response = self
+            .client
+            .get(&url)
+            .headers(self.headers()?)
+            .send()
+            .await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_auth(&response).await?;
+            response = self
+                .client
+                .get(&url)
+                .headers(self.headers()?)
+                .send()
+                .await?;
+        }
+        let body: serde_json::Value = response.error_for_status()?.json().await?;
+        Ok(tags_from_body(&body))
+    }
+
+    async fn fetch_config(&self, digest: &str) -> AppResult<serde_json::Value> {
+        let url = format!(
+            "https://{}/v2/{}/blobs/{}",
+            self.registry, self.repository, digest
+        );
+        let mut response = self
+            .client
+            .get(&url)
+            .headers(self.headers()?)
+            .send()
+            .await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_auth(&response).await?;
+            response = self
+                .client
+                .get(&url)
+                .headers(self.headers()?)
+                .send()
+                .await?;
+        }
+        Ok(response.error_for_status()?.json().await?)
+    }
+
+    pub async fn tag_architectures(&self, reference: &str) -> AppResult<Vec<String>> {
+        let manifest = self.fetch_manifest(reference).await?;
+        let arches = linux_architectures_from_manifest(&manifest);
+        if !arches.is_empty() {
+            return Ok(arches);
+        }
+        if let Some(digest) = manifest
+            .get("config")
+            .and_then(|config| config.get("digest"))
+            .and_then(|value| value.as_str())
+        {
+            let config = self.fetch_config(digest).await?;
+            if let Some(arch) = architecture_from_config(&config) {
+                return Ok(vec![arch]);
+            }
+        }
+        Ok(Vec::new())
     }
 
     pub async fn blob_size(&self, digest: &str) -> u64 {
@@ -187,7 +409,18 @@ impl RegistryClient {
             "https://{}/v2/{}/blobs/{}",
             self.registry, self.repository, digest
         );
-        match self.client.head(&url).headers(self.headers().unwrap_or_default()).send().await {
+        let send = || self.client.head(&url).headers(self.headers().unwrap_or_default()).send();
+        let response = match send().await {
+            Ok(resp) => {
+                if resp.status() == StatusCode::UNAUTHORIZED && self.refresh_auth(&resp).await.is_ok() {
+                    send().await
+                } else {
+                    Ok(resp)
+                }
+            }
+            Err(e) => Err(e),
+        };
+        match response {
             Ok(resp) => resp
                 .headers()
                 .get(header::CONTENT_LENGTH)
@@ -263,7 +496,15 @@ impl RegistryClient {
             headers.insert(header::RANGE, HeaderValue::from_str(&format!("bytes={resume}-"))?);
         }
 
-        let response = self.client.get(url).headers(headers).send().await?;
+        let mut response = self.client.get(url).headers(headers).send().await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_auth(&response).await?;
+            let mut headers = self.headers()?;
+            if resume > 0 {
+                headers.insert(header::RANGE, HeaderValue::from_str(&format!("bytes={resume}-"))?);
+            }
+            response = self.client.get(url).headers(headers).send().await?;
+        }
         if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
             ctx.set_status(layer_id, crate::models::LayerStatus::Verifying);
             let actual = format!(
@@ -334,4 +575,60 @@ fn file_sha256(file: &mut File) -> io::Result<Vec<u8>> {
     let mut hasher = Sha256::new();
     io::copy(file, &mut hasher)?;
     Ok(hasher.finalize().to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_www_authenticate;
+
+    #[test]
+    fn parses_bearer_challenge_after_basic() {
+        let header = "Basic realm=\"other\", Bearer realm=\"https://docker.cnb.cool/v2/auth\",service=\"docker.cnb.cool\",scope=\"repository:team/app:pull\"";
+        let (realm, service) = parse_www_authenticate(header).expect("应解析出 Bearer 挑战");
+        assert_eq!(realm, "https://docker.cnb.cool/v2/auth");
+        assert_eq!(service, "docker.cnb.cool");
+    }
+
+    #[test]
+    fn rejects_non_bearer_challenge() {
+        assert_eq!(parse_www_authenticate("Basic realm=\"docker.cnb.cool\""), None);
+    }
+
+    #[test]
+    fn extracts_deduped_linux_architectures_from_manifest_list() {
+        let manifest = serde_json::json!({
+            "manifests": [
+                { "platform": { "os": "linux", "architecture": "amd64" } },
+                { "platform": { "os": "linux", "architecture": "amd64" } },
+                { "platform": { "os": "linux", "architecture": "arm64", "variant": "v8" } },
+                { "platform": { "os": "windows", "architecture": "amd64" } }
+            ]
+        });
+        let arches = super::linux_architectures_from_manifest(&manifest);
+        assert_eq!(arches, vec!["amd64", "arm64"]);
+    }
+
+    #[test]
+    fn reads_architecture_from_image_config() {
+        let config = serde_json::json!({ "os": "linux", "architecture": "arm64", "variant": "v8" });
+        assert_eq!(
+            super::architecture_from_config(&config),
+            Some("arm64".to_string())
+        );
+    }
+
+    #[test]
+    fn ignores_non_linux_image_config() {
+        let config = serde_json::json!({ "os": "windows", "architecture": "amd64" });
+        assert_eq!(super::architecture_from_config(&config), None);
+    }
+
+    #[test]
+    fn parses_deduped_tags_from_registry_body() {
+        let body = serde_json::json!({ "name": "team/app", "tags": ["v1", "latest", "v1"] });
+        assert_eq!(
+            super::tags_from_body(&body),
+            vec!["v1".to_string(), "latest".to_string()]
+        );
+    }
 }
