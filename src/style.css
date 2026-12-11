@@ -726,6 +726,49 @@ tbody tr.selected {
   transform: rotate(90deg);
 }
 
+.completion {
+  margin-top: 12px;
+  padding: 10px 11px;
+  border: 1px solid var(--accent-deep);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.completion-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.completion-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.completion-head .btn {
+  flex: none;
+}
+
+.completion-path {
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  word-break: normal;
+  user-select: all;
+}
+
 .tabbar {
   flex: none;
   display: flex;

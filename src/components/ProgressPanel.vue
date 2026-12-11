@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { fileNameFromPath } from "../pathDisplay";
 import type { LayerStatus, ProgressPayload } from "../types";
 
 const props = defineProps<{
@@ -91,9 +92,14 @@ function layerPercent(downloaded: number, total: number): number {
         <div v-if="progress.error" class="notice error" style="margin-top: 12px">
           {{ progress.error }}
         </div>
-        <div v-if="progress.phase === 'done' && progress.finalPath" class="notice success" style="margin-top: 12px">
-          <div class="num" style="margin-bottom: 8px; word-break: break-all">{{ progress.finalPath }}</div>
-          <button class="btn btn-ghost btn-sm" @click="emit('reveal', progress!.finalPath!)">打开所在目录</button>
+        <div v-if="progress.phase === 'done' && progress.finalPath" class="completion">
+          <div class="completion-head">
+            <span class="completion-title num" :title="progress.finalPath">
+              {{ fileNameFromPath(progress.finalPath) }}
+            </span>
+            <button class="btn btn-ghost btn-sm" @click="emit('reveal', progress!.finalPath!)">打开所在目录</button>
+          </div>
+          <div class="completion-path num" :title="progress.finalPath">{{ progress.finalPath }}</div>
         </div>
       </template>
 
