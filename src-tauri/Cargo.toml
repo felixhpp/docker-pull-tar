@@ -1,6 +1,6 @@
 [package]
 name = "docker-pull-tar"
-version = "1.0.0"
+version = "1.1.0"
 description = "Docker Image Puller - 无需 Docker 环境的镜像离线打包工具"
 authors = ["topcss"]
 edition = "2021"
