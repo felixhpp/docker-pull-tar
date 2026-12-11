@@ -34,6 +34,24 @@ jobs:
         with:
           node-version: 22
 
+      - name: Sync version from tag
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const version = process.env.TAG.replace(/^v/, "");
+            for (const file of ["src-tauri/tauri.conf.json", "package.json"]) {
+              let s = fs.readFileSync(file, "utf8");
+              s = s.replace(/("version"\s*:\s*")[^"]+(")/, ($0, a, b) => a + version + b);
+              fs.writeFileSync(file, s);
+            }
+            let t = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            t = t.replace(/(\[package\][\s\S]*?version\s*=\s*")[^"]+(")/, ($0, a, b) => a + version + b);
+            fs.writeFileSync("src-tauri/Cargo.toml", t);
+          '
+
       - name: Install frontend dependencies
         run: npm ci
 
