@@ -1,0 +1,81 @@
+# DockerPull · Tauri 版
+
+无需安装 Docker 或 Python 环境，直接从 Docker Registry 拉取镜像并打包成 `docker load` 可用的 `.tar` 文件。本目录是原 Python 工具（`../app.py`、`../docker_image_puller*.py`）的 Rust + Vue 重写版。
+
+## 技术栈
+
+Vite + Tauri 2 + Rust + Vue 3 + TypeScript
+
+## 要求与落实
+
+- **尽可能别引入过于臃肿的 UI 库**：未使用任何 UI 组件库，样式为纯 CSS；Tauri 仅启用 `dialog` / `opener` 两个插件。
+- **打包后保持小体积**：实测 macOS `.app` 5.48 MiB、`.dmg` 2.21 MiB。
+- **跨平台**：Tauri 2 配置 `targets: "all"`，可产出 Windows / macOS / Linux 安装包。
+
+## 功能
+
+- 镜像搜索、分页、Tag / 架构选择，支持 Docker Hub 官方源、1ms 加速源、CNB 镜像源与自定义仓库。
+- 下载目录默认取系统 Downloads（macOS / Windows / Linux 自动适配），可在界面直接输入或用「浏览」按钮更改。
+- Bearer / Basic 认证，支持仓库账号密码、代理（不使用 / 系统 / 自定义）、SSL 校验开关。
+- 层并发下载（8 路），基于本地文件大小的 `Range` 断点续传，失败指数退避重试，SHA256 校验。
+- 生成 `docker load` 兼容的 tar：逐层 `layer.tar` / `json`、`manifest.json`、`repositories`。
+- 本地 `.tar` 包列表、定位目录与删除。
+- 下载阶段、总进度、各层实时速度与进度通过 Tauri 事件推送到界面。
+- 界面主题支持「跟随系统 / 亮色 / 暗色」三态切换，默认跟随系统；用户选择保存在本地，系统主题变化时会自动同步。
+
+## 目录结构
+
+```
+src/                     Vue 3 前端
+  api.ts                 Tauri invoke / 事件封装
+  App.vue                布局与状态编排
+  components/            搜索、下载配置、进度、本地文件
+  style.css              纯 CSS 设计系统
+src-tauri/
+  src/commands.rs        Tauri 命令与下载流程编排
+  src/registry.rs        认证、manifest、断点续传下载与校验
+  src/packager.rs        docker load tar 生成
+  src/search.rs          镜像搜索与 Tag 接口
+  src/progress.rs        进度聚合与事件推送
+  tests/pull_image.rs    外网端到端测试（默认忽略）
+```
+
+## 开发
+
+```bash
+npm install
+npm run tauri dev
+```
+
+## 构建
+
+```bash
+npm run tauri build
+```
+
+产物位于 `src-tauri/target/release/bundle/`。
+
+## 测试
+
+```bash
+npm run build                                   # vue-tsc + vite build
+cd src-tauri && cargo test                       # 单元测试
+cargo test --test pull_image -- --ignored --nocapture   # 需要外网
+```
+
+> 环境说明：若本机 `~/.cargo/config` 指向失效镜像，项目内 `.cargo/config.toml` 已用 rsproxy 覆盖，不修改全局配置。
+
+## 与 Python 版的兼容性
+
+- 逐层 fake layer id 采用相同算法 `sha256(parentid + "\n" + digest + "\n")`。
+- tar 内 `manifest.json` / `repositories` / 每层 `json` 结构保持一致。
+- 续传偏移取自本地文件大小，兼容旧版遗留的半成品文件。
+- 认证头解析更健壮（兼容 `Bearer realm=...` 与首个参数连写的情况）。
+- 修正了原 Web 版传入 `expected_digest` 却不校验 SHA256 的缺陷：Rust 版统一校验并在失败时删除重下。
+
+## 验证记录
+
+- `cargo test`：3 项单元测试通过。
+- 端到端：从 1ms 源拉取 `alpine:3.20/amd64` 并生成 tar，经 `docker load -i` 成功加载为 `alpine:3.20`。
+- `npm run build`：Vue 类型检查与 Vite 构建通过。
+- `npm run tauri build`：macOS `.app`（5.48 MiB）与 `.dmg`（2.21 MiB）构建成功。

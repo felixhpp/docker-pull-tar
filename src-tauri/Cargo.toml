@@ -1,0 +1,45 @@
+[package]
+name = "docker-pull-tar"
+version = "1.0.0"
+description = "Docker Image Puller - 无需 Docker 环境的镜像离线打包工具"
+authors = ["topcss"]
+edition = "2021"
+
+[lib]
+name = "docker_pull_tar_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip"] }
+tokio = { version = "1", features = ["full"] }
+futures = "0.3"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+flate2 = "1"
+tar = "0.4"
+thiserror = "2"
+log = "0.4"
+url = "2"
+opener = "0.7"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev]
+# 将调试信息限制为仅行号信息，大幅缩减体积，同时保留基本的调试定位能力
+# debug = "line-tables-only"
+# 或者，如果你完全不需要调试，可以设为 false（不推荐，会失去调试能力）
+debug = false
