@@ -17,6 +17,7 @@ import type {
   SearchResult,
   SourcePreset,
   DownloadRequest,
+  ImageInspectRequest,
 } from "./types";
 import SearchPanel from "./components/SearchPanel.vue";
 import DownloadPanel from "./components/DownloadPanel.vue";
@@ -33,11 +34,15 @@ const selected = ref<SearchResult | null>(null);
 
 const source = ref("1ms");
 const customRegistry = ref("");
+const manualImage = ref("");
 const username = ref("");
 const password = ref("");
 const tags = ref<string[]>([]);
 const tag = ref("latest");
 const arch = ref("amd64");
+const manualTags = ref<string[]>([]);
+const manualArches = ref<string[]>([]);
+const inspecting = ref(false);
 const tagsLoading = ref(false);
 
 const proxy = ref<ProxyConfig>({
@@ -84,6 +89,19 @@ const downloading = computed(() => {
 
 watch(outputDir, () => {
   void refreshFiles();
+});
+
+watch(manualImage, (value) => {
+  if (!value.trim()) {
+    manualTags.value = [];
+    manualArches.value = [];
+  }
+});
+
+watch(tag, () => {
+  if (manualImage.value.trim() && manualTags.value.length) {
+    void inspectArchitectures();
+  }
 });
 
 onMounted(async () => {
@@ -155,20 +173,76 @@ async function selectImage(item: SearchResult) {
   }
 }
 
-async function startDownload() {
-  if (!selected.value || downloading.value) return;
-  startError.value = "";
-  const request: DownloadRequest = {
-    image: selected.value.repository,
-    tag: tag.value,
-    arch: arch.value,
+function buildInspectRequest(): ImageInspectRequest {
+  const image = manualImage.value.trim() || selected.value?.repository || "";
+  if (!image) throw new Error("请先填写镜像地址或选择搜索结果");
+
+  const isCnb = source.value === "cnb" || image.startsWith("docker.cnb.cool/");
+  let finalUsername = username.value.trim();
+  const finalPassword = password.value.trim();
+  if (isCnb && !finalUsername) finalUsername = "cnb";
+  if (isCnb && !finalPassword) {
+    throw new Error("CNB 私库镜像需要访问令牌：请在“仓库密码”中填写 CNB_TOKEN");
+  }
+
+  return {
+    image,
     source: source.value,
     registry: source.value === "custom" ? customRegistry.value : null,
-    username: username.value || null,
-    password: password.value || null,
+    username: finalUsername || null,
+    password: finalPassword || null,
     ...proxyArgs.value,
-    outputDir: outputDir.value,
   };
+}
+
+async function inspectTags() {
+  if (inspecting.value) return;
+  startError.value = "";
+  inspecting.value = true;
+  try {
+    const list = await api.listImageTags(buildInspectRequest());
+    manualTags.value = list;
+    manualArches.value = [];
+    const previousTag = tag.value;
+    if (!list.includes(tag.value)) tag.value = list[0] ?? "latest";
+    if (tag.value === previousTag) await inspectArchitectures(true);
+  } catch (error) {
+    startError.value = `获取镜像版本失败: ${String(error)}`;
+  } finally {
+    inspecting.value = false;
+  }
+}
+
+async function inspectArchitectures(keepLoading = false) {
+  if (!manualImage.value.trim() || !tag.value) return;
+  if (!keepLoading) inspecting.value = true;
+  try {
+    const list = await api.listTagArchitectures(buildInspectRequest(), tag.value);
+    manualArches.value = list;
+    if (!list.includes(arch.value)) arch.value = list[0] ?? "amd64";
+  } catch (error) {
+    manualArches.value = [];
+    startError.value = `获取架构失败: ${String(error)}`;
+  } finally {
+    if (!keepLoading) inspecting.value = false;
+  }
+}
+
+async function startDownload() {
+  if (downloading.value) return;
+  startError.value = "";
+  let request: DownloadRequest;
+  try {
+    request = {
+      ...buildInspectRequest(),
+      tag: tag.value,
+      arch: arch.value,
+      outputDir: outputDir.value,
+    };
+  } catch (error) {
+    startError.value = String(error);
+    return;
+  }
   try {
     taskId.value = await api.startDownload(request);
     progress.value = null;
@@ -282,6 +356,10 @@ async function reveal(path: string) {
 
         <DownloadPanel
           :selected="selected"
+          :manual-image="manualImage"
+          :manual-tags="manualTags"
+          :manual-arches="manualArches"
+          :inspecting="inspecting"
           :tags="tags"
           :tag="tag"
           :arch="arch"
@@ -290,6 +368,8 @@ async function reveal(path: string) {
           :output-dir="outputDir"
           :downloading="downloading"
           :error="startError"
+          @update:manualImage="manualImage = $event"
+          @inspect="inspectTags"
           @update:tag="tag = $event"
           @update:arch="arch = $event"
           @update:username="username = $event"
