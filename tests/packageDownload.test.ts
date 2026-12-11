@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildPackageDownloadRequest } from "../src/packageDownload.ts";
+import { buildPackageDownloadRequest, stripTagFromImage, tagFromImage } from "../src/packageDownload.ts";
 import type { MirrorPackage, ProxyArgs } from "../src/packageDownload.ts";
 
 const proxy: ProxyArgs = {
@@ -25,6 +25,23 @@ function item(overrides: Partial<MirrorPackage> = {}): MirrorPackage {
     ...overrides,
   };
 }
+
+test("从完整镜像地址提取 tag：端口不误判、tag 在末段可提取", () => {
+  assert.equal(tagFromImage("nginx:1.25.3"), "1.25.3");
+  assert.equal(tagFromImage("harbor.example.com/team/app:v2.1"), "v2.1");
+  assert.equal(tagFromImage("docker.cnb.cool/team/app"), null);
+  assert.equal(tagFromImage("127.0.0.1:5000/team/app"), null);
+  assert.equal(tagFromImage("http://127.0.0.1:5000/team/app:v1"), "v1");
+  assert.equal(tagFromImage("  nginx:latest  "), "latest");
+});
+
+test("剥离镜像地址中的 tag，端口与 scheme 保留", () => {
+  assert.equal(stripTagFromImage("nginx:1.25.3"), "nginx");
+  assert.equal(stripTagFromImage("harbor.example.com/team/app:v2.1"), "harbor.example.com/team/app");
+  assert.equal(stripTagFromImage("127.0.0.1:5000/team/app"), "127.0.0.1:5000/team/app");
+  assert.equal(stripTagFromImage("http://127.0.0.1:5000/team/app:v1"), "http://127.0.0.1:5000/team/app");
+  assert.equal(stripTagFromImage("docker.cnb.cool/team/app"), "docker.cnb.cool/team/app");
+});
 
 test("组装普通私库下载请求：条目参数 + 确认框覆盖 + 全局代理", () => {
   const result = buildPackageDownloadRequest(

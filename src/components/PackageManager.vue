@@ -2,7 +2,13 @@
 import { computed, onMounted, ref } from "vue";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
-import type { MirrorPackage, MirrorPackageConfig, PackageGroup } from "../types";
+import { stripTagFromImage, tagFromImage, type ProxyArgs } from "../packageDownload";
+import type {
+  ImageInspectRequest,
+  MirrorPackage,
+  MirrorPackageConfig,
+  PackageGroup,
+} from "../types";
 
 const emit = defineEmits<{
   download: [item: MirrorPackage];
@@ -12,6 +18,7 @@ const emit = defineEmits<{
 const props = defineProps<{
   sources: { id: string; label: string }[];
   downloading: boolean;
+  proxy: ProxyArgs;
 }>();
 
 const config = ref<MirrorPackageConfig>({ version: 1, groups: [] });
@@ -99,14 +106,79 @@ function blankItem(): MirrorPackage {
 }
 
 function openNewItem(groupId: string) {
+  resetCandidates();
   itemForm.value = { groupId, item: blankItem(), isNew: true };
 }
 
 function openEditItem(groupId: string, item: MirrorPackage) {
+  resetCandidates();
   itemForm.value = { groupId, item: { ...item }, isNew: false };
 }
 
 const itemFormError = ref("");
+const tagCandidates = ref<string[]>([]);
+const archCandidates = ref<string[]>([]);
+const inspecting = ref(false);
+
+function resetCandidates() {
+  tagCandidates.value = [];
+  archCandidates.value = [];
+  inspecting.value = false;
+  itemFormError.value = "";
+}
+
+function buildInspectRequest(item: MirrorPackage): ImageInspectRequest {
+  return {
+    image: item.image.trim(),
+    source: item.source,
+    registry: item.registry?.trim() || null,
+    username: item.username?.trim() || null,
+    password: item.password || null,
+    ...props.proxy,
+  };
+}
+
+async function inspectItem() {
+  const form = itemForm.value;
+  if (!form || inspecting.value) return;
+  if (!form.item.image.trim()) {
+    itemFormError.value = "请先填写镜像地址再获取";
+    return;
+  }
+  inspecting.value = true;
+  itemFormError.value = "";
+  tagCandidates.value = [];
+  archCandidates.value = [];
+  try {
+    const request = buildInspectRequest(form.item);
+    const tags = await api.listImageTags(request);
+    tagCandidates.value = tags;
+    const embedded = tagFromImage(form.item.image);
+    if (embedded && tags.includes(embedded)) form.item.tag = embedded;
+    else if (!form.item.tag.trim() || !tags.includes(form.item.tag)) {
+      form.item.tag = tags.includes("latest") ? "latest" : (tags[0] ?? "latest");
+    }
+    const arches = await api.listTagArchitectures(request, form.item.tag);
+    archCandidates.value = arches;
+    if (!arches.includes(form.item.arch)) form.item.arch = arches[0] ?? "amd64";
+  } catch (error) {
+    itemFormError.value = `获取镜像信息失败：${String(error)}`;
+  } finally {
+    inspecting.value = false;
+  }
+}
+
+async function onCandidateTagChange() {
+  const form = itemForm.value;
+  if (!form || !form.item.image.trim()) return;
+  try {
+    const arches = await api.listTagArchitectures(buildInspectRequest(form.item), form.item.tag);
+    archCandidates.value = arches;
+    if (arches.length && !arches.includes(form.item.arch)) form.item.arch = arches[0] ?? "amd64";
+  } catch (error) {
+    itemFormError.value = `获取架构失败：${String(error)}`;
+  }
+}
 
 async function submitItem() {
   const form = itemForm.value;
@@ -120,7 +192,9 @@ async function submitItem() {
     itemFormError.value = "自定义仓库需填写仓库地址";
     return;
   }
-  item.image = item.image.trim();
+  const embeddedTag = tagFromImage(item.image);
+  item.image = stripTagFromImage(item.image);
+  if (embeddedTag) item.tag = embeddedTag;
   item.tag = item.tag.trim() || "latest";
   item.arch = item.arch.trim() || "amd64";
   item.registry = item.registry?.trim() || null;
@@ -278,7 +352,7 @@ function sourceLabel(source: string): string {
       </div>
     </div>
 
-    <div v-if="itemForm" class="modal-backdrop" @click.self="itemForm = null">
+    <div v-if="itemForm" class="modal-backdrop">
       <div class="modal">
         <div class="panel-head">
           <div class="panel-title">{{ itemForm.isNew ? '新增镜像' : '编辑镜像' }}</div>
@@ -289,8 +363,13 @@ function sourceLabel(source: string): string {
             <input class="input" v-model="itemForm.item.name" placeholder="便于识别的名称" />
           </div>
           <div class="field" style="margin-top: 10px">
-            <label>镜像地址（必填）</label>
-            <input class="input num" v-model="itemForm.item.image" placeholder="例如 harbor.example.com/team/app" />
+            <label>镜像地址（必填，可带完整 tag，例如 harbor.example.com/team/app:v1）</label>
+            <div class="row">
+              <input class="input num" v-model="itemForm.item.image" placeholder="例如 nginx:1.25.3" />
+              <button class="btn btn-ghost" :disabled="inspecting || !itemForm.item.image.trim()" @click="inspectItem">
+                {{ inspecting ? "获取中…" : "获取" }}
+              </button>
+            </div>
           </div>
           <div class="grid-2" style="margin-top: 10px">
             <div class="field">
@@ -317,17 +396,37 @@ function sourceLabel(source: string): string {
           <div class="grid-2" style="margin-top: 10px">
             <div class="field">
               <label>默认 Tag</label>
-              <input class="input" v-model="itemForm.item.tag" placeholder="latest" />
+              <input
+                class="input"
+                v-model="itemForm.item.tag"
+                list="package-tag-candidates"
+                placeholder="latest"
+                @change="onCandidateTagChange"
+              />
+              <datalist id="package-tag-candidates">
+                <option v-for="t in tagCandidates" :key="t" :value="t" />
+              </datalist>
             </div>
             <div class="field">
               <label>默认架构</label>
-              <input class="input" v-model="itemForm.item.arch" placeholder="amd64" />
+              <input
+                class="input"
+                v-model="itemForm.item.arch"
+                list="package-arch-candidates"
+                placeholder="amd64"
+              />
+              <datalist id="package-arch-candidates">
+                <option v-for="a in archCandidates" :key="a" :value="a" />
+              </datalist>
             </div>
           </div>
+          <p v-if="tagCandidates.length || archCandidates.length" class="hint" style="margin-top: 8px">
+            已获取 {{ tagCandidates.length }} 个 Tag、{{ archCandidates.length }} 个架构，可从下拉候选选择。
+          </p>
           <p class="hint" style="margin-top: 8px">密码将以明文保存在本地配置中，请注意文件安全。</p>
           <div v-if="itemFormError" class="notice error" style="margin-top: 8px">{{ itemFormError }}</div>
           <div class="row" style="margin-top: 14px; justify-content: flex-end">
-            <button class="btn btn-ghost" @click="itemForm = null; itemFormError = ''">取消</button>
+            <button class="btn btn-ghost" @click="itemForm = null; resetCandidates()">取消</button>
             <button class="btn btn-primary" @click="submitItem">保存</button>
           </div>
         </div>

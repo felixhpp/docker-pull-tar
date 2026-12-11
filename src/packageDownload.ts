@@ -41,6 +41,23 @@ export type BuildResult =
   | { ok: true; request: DownloadRequest }
   | { ok: false; error: string };
 
+export function tagFromImage(image: string): string | null {
+  const trimmed = image.trim();
+  const index = trimmed.lastIndexOf(":");
+  const tag = index === -1 ? null : trimmed.slice(index + 1);
+  if (!tag || tag.includes("/")) return null;
+  return tag;
+}
+
+export function stripTagFromImage(image: string): string {
+  const trimmed = image.trim();
+  const index = trimmed.lastIndexOf(":");
+  if (index === -1) return trimmed;
+  const tag = trimmed.slice(index + 1);
+  if (!tag || tag.includes("/")) return trimmed;
+  return trimmed.slice(0, index);
+}
+
 export function buildPackageDownloadRequest(
   item: MirrorPackage,
   overrides: DownloadOverrides,

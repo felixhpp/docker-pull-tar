@@ -35,7 +35,7 @@ async function browse() {
 </script>
 
 <template>
-  <div v-if="item" class="modal-backdrop" @click.self="emit('cancel')">
+  <div v-if="item" class="modal-backdrop">
     <div class="modal">
       <div class="panel-head">
         <div class="panel-title">确认下载镜像包</div>

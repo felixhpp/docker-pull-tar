@@ -496,6 +496,7 @@ async function reveal(path: string) {
       <PackageManager
         :sources="sources"
         :downloading="downloading"
+        :proxy="proxyArgs"
         @download="confirmItem = $event"
         @notify="showPackageNotice"
       />
