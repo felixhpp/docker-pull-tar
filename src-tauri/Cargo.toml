@@ -27,7 +27,6 @@ base64 = "0.22"
 flate2 = "1"
 tar = "0.4"
 thiserror = "2"
-log = "0.4"
 url = "2"
 opener = "0.7"
 

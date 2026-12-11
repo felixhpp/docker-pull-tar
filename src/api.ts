@@ -63,13 +63,10 @@ export const api = {
 
   defaultOutputDir: () => invoke<string>("get_default_output_dir"),
   listLocalFiles: (dir: string) => invoke<LocalFile[]>("list_local_files", { dir }),
-  deleteLocalFile: (path: string) => invoke<void>("delete_local_file", { path }),
+  deleteLocalFile: (dir: string, path: string) =>
+    invoke<void>("delete_local_file", { dir, path }),
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   startDownload: (request: DownloadRequest) =>
     invoke<string>("start_download", { request }),
   cancelDownload: (taskId: string) => invoke<void>("cancel_download", { taskId }),
 };
-
-export function onProgress(callback: (payload: ProgressPayload) => void) {
-  return listen<ProgressPayload>("download-progress", (event) => callback(event.payload));
-}

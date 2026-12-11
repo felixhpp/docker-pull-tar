@@ -53,12 +53,37 @@ pub fn build_client(
     Ok(builder.build()?)
 }
 
+fn split_challenge(value: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in value.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            ',' if !in_quotes => {
+                if !current.trim().is_empty() {
+                    parts.push(current.trim().to_string());
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() {
+        parts.push(current.trim().to_string());
+    }
+    parts
+}
+
 fn parse_www_authenticate(value: &str) -> Option<(String, String)> {
     let mut realm = String::new();
     let mut service = String::new();
     let mut in_bearer = false;
 
-    for part in value.split(',') {
+    for part in split_challenge(value) {
         let part = part.trim();
         if part.is_empty() {
             continue;
@@ -95,6 +120,36 @@ fn parse_www_authenticate(value: &str) -> Option<(String, String)> {
     }
 }
 
+fn normalize_arch(arch: &str, variant: Option<&str>) -> String {
+    if arch == "arm" {
+        if let Some(variant) = variant {
+            let variant = variant.trim().trim_start_matches('v');
+            if !variant.is_empty() {
+                return format!("armv{variant}");
+            }
+        }
+    }
+    arch.to_string()
+}
+
+pub fn platform_matches_arch(platform: &serde_json::Value, requested: &str) -> bool {
+    if platform.get("os").and_then(|v| v.as_str()).unwrap_or("") != "linux" {
+        return false;
+    }
+    let arch = platform.get("architecture").and_then(|v| v.as_str()).unwrap_or("");
+    let variant = platform.get("variant").and_then(|v| v.as_str());
+    normalize_arch(arch, variant) == requested
+}
+
+fn registry_base(registry: &str) -> String {
+    let trimmed = registry.trim().trim_end_matches('/');
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    }
+}
+
 pub fn linux_architectures_from_manifest(manifest: &serde_json::Value) -> Vec<String> {
     let mut arches = Vec::new();
     if let Some(manifests) = manifest.get("manifests").and_then(|v| v.as_array()) {
@@ -117,7 +172,7 @@ pub fn linux_architectures_from_manifest(manifest: &serde_json::Value) -> Vec<St
             if arch.is_empty() {
                 continue;
             }
-            let value = arch.to_string();
+            let value = normalize_arch(arch, platform.get("variant").and_then(|v| v.as_str()));
             if !arches.contains(&value) {
                 arches.push(value);
             }
@@ -130,8 +185,11 @@ pub fn linux_architectures_from_manifest(manifest: &serde_json::Value) -> Vec<St
         .get("architecture")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if os == "linux" && !arch.is_empty() && !arches.contains(&arch.to_string()) {
-        arches.push(arch.to_string());
+    if os == "linux" && !arch.is_empty() {
+        let value = normalize_arch(arch, manifest.get("variant").and_then(|v| v.as_str()));
+        if !arches.contains(&value) {
+            arches.push(value);
+        }
     }
     arches
 }
@@ -159,12 +217,15 @@ pub fn architecture_from_config(config: &serde_json::Value) -> Option<String> {
     if arch.is_empty() {
         return None;
     }
-    Some(arch.to_string())
+    Some(normalize_arch(
+        arch,
+        config.get("variant").and_then(|v| v.as_str()),
+    ))
 }
 
 pub struct RegistryClient {
     client: Client,
-    registry: String,
+    base: String,
     repository: String,
     username: Option<String>,
     password: Option<String>,
@@ -181,7 +242,7 @@ impl RegistryClient {
     ) -> AppResult<Self> {
         let me = Self {
             client,
-            registry: registry.to_string(),
+            base: registry_base(registry),
             repository: repository.to_string(),
             username: username.map(str::to_string),
             password: password.map(str::to_string),
@@ -248,7 +309,7 @@ impl RegistryClient {
     }
 
     async fn authenticate(&self) -> AppResult<()> {
-        let ping = format!("https://{}/v2/", self.registry);
+        let ping = format!("{}/v2/", self.base);
         let mut request = self.client.get(&ping);
         if let Some(basic) = self.basic_auth_value() {
             request = request.header(header::AUTHORIZATION, basic.as_str());
@@ -319,8 +380,8 @@ impl RegistryClient {
 
     pub async fn fetch_manifest(&self, reference: &str) -> AppResult<serde_json::Value> {
         let url = format!(
-            "https://{}/v2/{}/manifests/{}",
-            self.registry, self.repository, reference
+            "{}/v2/{}/manifests/{}",
+            self.base, self.repository, reference
         );
         let mut response = self
             .client
@@ -342,7 +403,7 @@ impl RegistryClient {
     }
 
     pub async fn list_tags(&self) -> AppResult<Vec<String>> {
-        let url = format!("https://{}/v2/{}/tags/list", self.registry, self.repository);
+        let url = format!("{}/v2/{}/tags/list", self.base, self.repository);
         let mut response = self
             .client
             .get(&url)
@@ -363,10 +424,7 @@ impl RegistryClient {
     }
 
     async fn fetch_config(&self, digest: &str) -> AppResult<serde_json::Value> {
-        let url = format!(
-            "https://{}/v2/{}/blobs/{}",
-            self.registry, self.repository, digest
-        );
+        let url = format!("{}/v2/{}/blobs/{}", self.base, self.repository, digest);
         let mut response = self
             .client
             .get(&url)
@@ -404,33 +462,6 @@ impl RegistryClient {
         Ok(Vec::new())
     }
 
-    pub async fn blob_size(&self, digest: &str) -> u64 {
-        let url = format!(
-            "https://{}/v2/{}/blobs/{}",
-            self.registry, self.repository, digest
-        );
-        let send = || self.client.head(&url).headers(self.headers().unwrap_or_default()).send();
-        let response = match send().await {
-            Ok(resp) => {
-                if resp.status() == StatusCode::UNAUTHORIZED && self.refresh_auth(&resp).await.is_ok() {
-                    send().await
-                } else {
-                    Ok(resp)
-                }
-            }
-            Err(e) => Err(e),
-        };
-        match response {
-            Ok(resp) => resp
-                .headers()
-                .get(header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0),
-            Err(_) => 0,
-        }
-    }
-
     pub async fn download_blob(
         &self,
         digest: &str,
@@ -438,10 +469,7 @@ impl RegistryClient {
         layer_id: &str,
         ctx: &DownloadContext,
     ) -> AppResult<()> {
-        let url = format!(
-            "https://{}/v2/{}/blobs/{}",
-            self.registry, self.repository, digest
-        );
+        let url = format!("{}/v2/{}/blobs/{}", self.base, self.repository, digest);
 
         if let Some(parent) = save_path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -520,7 +548,12 @@ impl RegistryClient {
             ctx.set_status(layer_id, crate::models::LayerStatus::Done);
             return Ok(());
         }
+        let status = response.status();
         let response = response.error_for_status()?;
+        let mut resume = resume;
+        if resume > 0 && status != StatusCode::PARTIAL_CONTENT {
+            resume = 0;
+        }
 
         let mut file = OpenOptions::new()
             .create(true)
@@ -629,6 +662,43 @@ mod tests {
         assert_eq!(
             super::tags_from_body(&body),
             vec!["v1".to_string(), "latest".to_string()]
+        );
+    }
+
+    #[test]
+    fn parses_bearer_challenge_with_comma_in_realm() {
+        let header = "Bearer realm=\"https://auth.example.com/token?a=1,b=2\",service=\"example.com\"";
+        let (realm, service) = parse_www_authenticate(header).expect("应解析出 Bearer 挑战");
+        assert_eq!(realm, "https://auth.example.com/token?a=1,b=2");
+        assert_eq!(service, "example.com");
+    }
+
+    #[test]
+    fn normalizes_arm_variant_and_matches_platform() {
+        let manifest = serde_json::json!({
+            "manifests": [
+                { "platform": { "os": "linux", "architecture": "arm", "variant": "v7" } }
+            ]
+        });
+        assert_eq!(
+            super::linux_architectures_from_manifest(&manifest),
+            vec!["armv7".to_string()]
+        );
+
+        let platform = serde_json::json!({ "os": "linux", "architecture": "arm", "variant": "v7" });
+        assert!(super::platform_matches_arch(&platform, "armv7"));
+        assert!(!super::platform_matches_arch(&platform, "arm"));
+    }
+
+    #[test]
+    fn registry_base_keeps_explicit_http_scheme() {
+        assert_eq!(
+            super::registry_base("127.0.0.1:5000"),
+            "https://127.0.0.1:5000"
+        );
+        assert_eq!(
+            super::registry_base("http://127.0.0.1:5000"),
+            "http://127.0.0.1:5000"
         );
     }
 }

@@ -116,6 +116,7 @@ onMounted(async () => {
     if (themeMode.value === "system") applyTheme("system");
   });
   unlisten = await listenProgress((payload) => {
+    if (taskId.value && payload.taskId !== taskId.value) return;
     progress.value = payload;
     if (payload.phase === "done" || payload.phase === "error") {
       taskId.value = null;
@@ -302,7 +303,7 @@ async function pickOutputDir() {
 
 async function removeFile(path: string) {
   try {
-    await api.deleteLocalFile(path);
+    await api.deleteLocalFile(outputDir.value, path);
     await refreshFiles();
   } catch (error) {
     startError.value = String(error);

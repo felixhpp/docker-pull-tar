@@ -55,7 +55,7 @@ pub fn registry_for(source: &str, custom: Option<&str>) -> AppResult<String> {
             if value.is_empty() {
                 return Err(AppError::Message("请填写自定义仓库地址".into()));
             }
-            return Ok(value.trim_start_matches("https://").trim_start_matches("http://").to_string());
+            return Ok(value.trim_end_matches('/').to_string());
         }
         return Ok(preset.registry.clone());
     }

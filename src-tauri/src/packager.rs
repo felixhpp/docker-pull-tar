@@ -4,6 +4,7 @@ use serde_json::json;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone)]
 pub struct LayerMeta {
@@ -46,6 +47,7 @@ pub fn create_image_tar(
     output_dir: &Path,
     layers: &[LayerMeta],
     config_digest: &str,
+    cancel: Option<&AtomicBool>,
 ) -> AppResult<PathBuf> {
     fs::create_dir_all(output_dir)?;
 
@@ -53,6 +55,11 @@ pub fn create_image_tar(
     let mut layer_paths = Vec::with_capacity(layers.len());
 
     for layer in layers {
+        if let Some(flag) = cancel {
+            if flag.load(Ordering::SeqCst) {
+                return Err(AppError::Cancelled);
+            }
+        }
         let layer_dir = imgdir.join(&layer.fake_layer_id);
         let gz_path = layer_dir.join("layer_gzip.tar");
         let tar_path = layer_dir.join("layer.tar");
@@ -137,6 +144,7 @@ mod tests {
             &output,
             &layers,
             "sha256:cafebabe",
+            None,
         )
         .unwrap();
 

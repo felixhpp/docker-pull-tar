@@ -59,6 +59,7 @@ npm run tauri build
 ## 测试
 
 ```bash
+npm test                                        # 前端单元测试（需要 Node 22+）
 npm run build                                   # vue-tsc + vite build
 cd src-tauri && cargo test                       # 单元测试
 cargo test --test pull_image -- --ignored --nocapture   # 需要外网
@@ -71,12 +72,13 @@ cargo test --test pull_image -- --ignored --nocapture   # 需要外网
 - 逐层 fake layer id 采用相同算法 `sha256(parentid + "\n" + digest + "\n")`。
 - tar 内 `manifest.json` / `repositories` / 每层 `json` 结构保持一致。
 - 续传偏移取自本地文件大小，兼容旧版遗留的半成品文件。
-- 认证头解析更健壮（兼容 `Bearer realm=...` 与首个参数连写的情况）。
+- 认证挑战解析尊重引号（兼容 `Bearer realm=...`、首个参数连写与 realm 内含逗号）。
+- 架构识别兼容 `arm/v7` 变体并统一输出 `armv7`；自定义仓库支持显式 `http://` / `https://` 地址。
 - 修正了原 Web 版传入 `expected_digest` 却不校验 SHA256 的缺陷：Rust 版统一校验并在失败时删除重下。
 
 ## 验证记录
 
-- `cargo test`：3 项单元测试通过。
+- `cargo test`：15 项单元测试通过；`npm test`：5 项通过。
 - 端到端：从 1ms 源拉取 `alpine:3.20/amd64` 并生成 tar，经 `docker load -i` 成功加载为 `alpine:3.20`。
 - `npm run build`：Vue 类型检查与 Vite 构建通过。
 - `npm run tauri build`：macOS `.app`（5.48 MiB）与 `.dmg`（2.21 MiB）构建成功。

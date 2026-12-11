@@ -67,6 +67,14 @@ fn parse_reference(
     custom: Option<&str>,
 ) -> AppResult<(String, String, String)> {
     let mut repository = image.trim().to_string();
+    let mut scheme = None;
+    for prefix in ["https://", "http://"] {
+        if let Some(rest) = repository.strip_prefix(prefix) {
+            scheme = Some(prefix);
+            repository = rest.to_string();
+            break;
+        }
+    }
     let mut final_tag = tag.trim().to_string();
     if final_tag.is_empty() {
         final_tag = "latest".into();
@@ -84,7 +92,11 @@ fn parse_reference(
         if remainder.is_empty() {
             return Err(AppError::Message("镜像名称无效".into()));
         }
-        return Ok((first.to_string(), remainder, final_tag));
+        let registry = match scheme {
+            Some(prefix) => format!("{prefix}{first}"),
+            None => first.to_string(),
+        };
+        return Ok((registry, remainder, final_tag));
     }
 
     let registry = search::registry_for(source, custom)?;
@@ -158,6 +170,9 @@ pub async fn pull_image(ctx: &DownloadContext, request: &DownloadRequest) -> App
     )?;
 
     ctx.phase("auth", "正在连接镜像仓库");
+    if ctx.is_cancelled() {
+        return Err(AppError::Cancelled);
+    }
     let client = registry::build_client(
         &request.proxy_mode,
         request.proxy_host.as_deref(),
@@ -175,15 +190,16 @@ pub async fn pull_image(ctx: &DownloadContext, request: &DownloadRequest) -> App
     .await?;
 
     ctx.phase("manifest", "正在读取镜像清单");
+    if ctx.is_cancelled() {
+        return Err(AppError::Cancelled);
+    }
     let mut manifest = remote.fetch_manifest(&tag).await?;
     if manifest.get("manifests").is_some() {
         let digest = manifest["manifests"]
             .as_array()
             .and_then(|list| {
-                list.iter().find(|entry| {
-                    entry["platform"]["architecture"].as_str() == Some(request.arch.as_str())
-                        && entry["platform"]["os"].as_str() == Some("linux")
-                })
+                list.iter()
+                    .find(|entry| registry::platform_matches_arch(&entry["platform"], &request.arch))
             })
             .and_then(|entry| entry["digest"].as_str())
             .map(str::to_string)
@@ -194,6 +210,9 @@ pub async fn pull_image(ctx: &DownloadContext, request: &DownloadRequest) -> App
                 ))
             })?;
         manifest = remote.fetch_manifest(&digest).await?;
+    }
+    if ctx.is_cancelled() {
+        return Err(AppError::Cancelled);
     }
 
     let config_digest = manifest["config"]["digest"]
@@ -208,7 +227,7 @@ pub async fn pull_image(ctx: &DownloadContext, request: &DownloadRequest) -> App
 
     let safe_repo = repository.replace('/', "_");
     let image_dir = PathBuf::from(&request.output_dir)
-        .join(format!("{safe_repo}_{tag}_{}", request.arch))
+        .join(format!("{safe_repo}_{tag}_{}_{}", request.arch, ctx.task_id))
         .join("layers");
     fs::create_dir_all(&image_dir)?;
 
@@ -216,6 +235,9 @@ pub async fn pull_image(ctx: &DownloadContext, request: &DownloadRequest) -> App
     let mut layer_metas = Vec::with_capacity(layers.len());
     let mut parent = String::new();
     for layer in &layers {
+        if ctx.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
         let digest = layer["digest"].as_str().unwrap_or("");
         let fake_id = sha256_hex(&format!("{parent}\n{digest}\n"));
         let label: String = digest.chars().take(12).collect();
@@ -256,10 +278,16 @@ pub async fn pull_image(ctx: &DownloadContext, request: &DownloadRequest) -> App
     .buffer_unordered(8);
 
     while let Some(result) = pending.next().await {
+        if ctx.is_cancelled() {
+            return Err(AppError::Cancelled);
+        }
         result?;
     }
 
     ctx.phase("packaging", "正在打包镜像");
+    if ctx.is_cancelled() {
+        return Err(AppError::Cancelled);
+    }
     let final_path = packager::create_image_tar(
         &image_dir,
         &repository,
@@ -268,6 +296,7 @@ pub async fn pull_image(ctx: &DownloadContext, request: &DownloadRequest) -> App
         Path::new(&request.output_dir),
         &layer_metas,
         &config_digest,
+        Some(ctx.cancel.as_ref()),
     )?;
 
     if let Some(parent_dir) = image_dir.parent() {
@@ -363,10 +392,17 @@ pub fn list_local_files(dir: String) -> AppResult<Vec<LocalFile>> {
 }
 
 #[tauri::command]
-pub fn delete_local_file(path: String) -> AppResult<()> {
+pub fn delete_local_file(dir: String, path: String) -> AppResult<()> {
     let target = PathBuf::from(&path);
     if target.extension().and_then(|v| v.to_str()) != Some("tar") {
         return Err(AppError::Message("只能删除 .tar 文件".into()));
+    }
+    let root = fs::canonicalize(&dir)?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| AppError::Message("无效的路径".into()))?;
+    if fs::canonicalize(parent)? != root {
+        return Err(AppError::Message("只能删除输出目录内的文件".into()));
     }
     if target.exists() {
         fs::remove_file(target)?;
@@ -451,6 +487,15 @@ mod tests {
         assert_eq!(registry, "harbor.test");
         assert_eq!(repository, "library/app");
         assert_eq!(tag, "1.2");
+    }
+
+    #[test]
+    fn parse_reference_keeps_explicit_http_scheme() {
+        let (registry, repository, tag) =
+            parse_reference("http://127.0.0.1:5000/team/app:v1", "", "custom", None).unwrap();
+        assert_eq!(registry, "http://127.0.0.1:5000");
+        assert_eq!(repository, "team/app");
+        assert_eq!(tag, "v1");
     }
 
     #[test]

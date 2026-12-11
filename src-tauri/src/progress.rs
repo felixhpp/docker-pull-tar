@@ -1,5 +1,5 @@
 use crate::models::{LayerProgress, LayerStatus, ProgressPayload};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -14,6 +14,8 @@ pub struct DownloadContext {
     layers: Mutex<Vec<LayerProgress>>,
     last_emit: Mutex<Instant>,
     samples: Mutex<Vec<(Instant, u64)>>,
+    total_bytes: AtomicU64,
+    phase_info: Mutex<(String, String)>,
 }
 
 impl DownloadContext {
@@ -25,6 +27,8 @@ impl DownloadContext {
             layers: Mutex::new(Vec::new()),
             last_emit: Mutex::new(Instant::now() - EMIT_INTERVAL),
             samples: Mutex::new(Vec::new()),
+            total_bytes: AtomicU64::new(0),
+            phase_info: Mutex::new((String::new(), String::new())),
         }
     }
 
@@ -36,6 +40,8 @@ impl DownloadContext {
             layers: Mutex::new(Vec::new()),
             last_emit: Mutex::new(Instant::now() - EMIT_INTERVAL),
             samples: Mutex::new(Vec::new()),
+            total_bytes: AtomicU64::new(0),
+            phase_info: Mutex::new((String::new(), String::new())),
         }
     }
 
@@ -71,24 +77,32 @@ impl DownloadContext {
     }
 
     pub fn update(&self, id: &str, downloaded: u64, throttle: bool) {
-        {
+        let delta = {
             let mut layers = self.layers.lock().unwrap();
             if let Some(layer) = layers.iter_mut().find(|l| l.id == id) {
+                let delta = downloaded.saturating_sub(layer.downloaded);
                 layer.downloaded = downloaded;
                 if layer.status == LayerStatus::Pending {
                     layer.status = LayerStatus::Downloading;
                 }
+                Some(delta)
+            } else {
+                None
             }
+        };
+        if let Some(delta) = delta {
+            self.total_bytes.fetch_add(delta, Ordering::Relaxed);
         }
         let mut samples = self.samples.lock().unwrap();
         let now = Instant::now();
-        samples.push((now, downloaded));
+        samples.push((now, self.total_bytes.load(Ordering::Relaxed)));
         samples.retain(|(t, _)| now.duration_since(*t) < SPEED_WINDOW);
         drop(samples);
         self.emit(throttle);
     }
 
     pub fn phase(&self, phase: &str, message: &str) {
+        *self.phase_info.lock().unwrap() = (phase.to_string(), message.to_string());
         self.emit_with(phase, message, None, None, true);
     }
 
@@ -107,7 +121,8 @@ impl DownloadContext {
     }
 
     fn emit(&self, throttle: bool) {
-        self.emit_with("", "", None, None, throttle);
+        let (phase, message) = self.phase_info.lock().unwrap().clone();
+        self.emit_with(&phase, &message, None, None, throttle);
     }
 
     fn emit_with(
